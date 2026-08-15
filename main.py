@@ -8,6 +8,8 @@ from dataclasses import dataclass
 
 import pygame
 
+from sounds import initialize_audio
+
 
 TILE = 28
 HUD_HEIGHT = 72
@@ -71,6 +73,29 @@ def tile_at(position: pygame.Vector2) -> tuple[int, int]:
     return int(position.x // TILE), int((position.y - HUD_HEIGHT) // TILE)
 
 
+def nearest_tile(position: pygame.Vector2) -> tuple[int, int]:
+    """Return the tile whose center is closest to an actor.
+
+    Using floor division here caused actors to keep selecting the tile they had
+    just left and snapping backward on the following frame.
+    """
+    return round(position.x / TILE - 0.5), round((position.y - HUD_HEIGHT) / TILE - 0.5)
+
+
+def reached_center(actor: "Actor", dt: float) -> tuple[bool, int, int, pygame.Vector2]:
+    """Tell whether an actor is at, or will reach, its nearest tile center."""
+    col, row = nearest_tile(actor.position)
+    center = tile_center(col, row)
+    offset = center - actor.position
+    close_enough = offset.length() <= actor.speed * dt + 0.25
+    approaching = (
+        offset.length_squared() < 0.01
+        or actor.direction.length_squared() == 0
+        or offset.dot(actor.direction) >= 0
+    )
+    return close_enough and approaching, col, row, center
+
+
 def is_wall(col: int, row: int) -> bool:
     if row < 0 or row >= ROWS:
         return True
@@ -111,13 +136,11 @@ class Player(Actor):
         self.wanted = LEFT.copy()
 
     def update(self, dt: float) -> None:
-        col, row = tile_at(self.position)
-        center = tile_center(col, row)
-        near_center = self.position.distance_to(center) < self.speed * dt + 1.5
+        at_center, col, row, center = reached_center(self, dt)
 
         if self.wanted == -self.direction:
             self.direction = self.wanted.copy()
-        if near_center:
+        if at_center:
             self.position = center
             if can_move(col, row, self.wanted):
                 self.direction = self.wanted.copy()
@@ -170,9 +193,8 @@ class Ghost(Actor):
     def update(self, dt: float, player: Player) -> None:
         self.frightened = max(0.0, self.frightened - dt)
         self.speed = FRIGHTENED_SPEED if self.frightened else GHOST_SPEED
-        col, row = tile_at(self.position)
-        center = tile_center(col, row)
-        if self.position.distance_to(center) < self.speed * dt + 1.5:
+        at_center, col, row, center = reached_center(self, dt)
+        if at_center:
             self.position = center
             choices = [d for d in DIRECTIONS if can_move(col, row, d) and d != -self.direction]
             if not choices:
@@ -211,12 +233,14 @@ class Ghost(Actor):
 
 class Game:
     def __init__(self) -> None:
+        pygame.mixer.pre_init(frequency=44_100, size=-16, channels=1, buffer=512)
         pygame.init()
         pygame.display.set_caption("Python Pac-Man")
         self.screen = pygame.display.set_mode((WIDTH, HEIGHT))
         self.clock = pygame.time.Clock()
         self.font = pygame.font.Font(None, 30)
         self.big_font = pygame.font.Font(None, 54)
+        self.sounds = initialize_audio()
         self.player_spawn = (9, 15)
         ghost_spawns = [(9, 9), (10, 9), (11, 9), (8, 9)]
         self.player = Player(self.player_spawn)
@@ -231,6 +255,7 @@ class Game:
         self.pellets: set[tuple[int, int]] = set()
         self.power_pellets: set[tuple[int, int]] = set()
         self.load_pellets()
+        self.sounds.play("ready")
 
     def load_pellets(self) -> None:
         self.pellets.clear()
@@ -247,6 +272,7 @@ class Game:
         self.lives = 3
         self.load_pellets()
         self.reset_round()
+        self.sounds.play("ready")
 
     def reset_round(self) -> None:
         self.player.reset()
@@ -287,9 +313,11 @@ class Game:
         if tile in self.pellets:
             self.pellets.remove(tile)
             self.score += 10
+            self.sounds.play_pellet()
         if tile in self.power_pellets:
             self.power_pellets.remove(tile)
             self.score += 50
+            self.sounds.play("power")
             for ghost in self.ghosts:
                 ghost.scare()
 
@@ -297,9 +325,11 @@ class Game:
             if self.player.position.distance_to(ghost.position) < TILE * 0.7:
                 if ghost.frightened:
                     self.score += 200
+                    self.sounds.play("ghost")
                     ghost.reset()
                 else:
                     self.lives -= 1
+                    self.sounds.play("game_over" if self.lives <= 0 else "life_lost")
                     self.high_score = max(self.high_score, self.score)
                     if self.lives <= 0:
                         self.state = "gameover"
@@ -310,6 +340,7 @@ class Game:
         if not self.pellets and not self.power_pellets:
             self.high_score = max(self.high_score, self.score)
             self.state = "won"
+            self.sounds.play("win")
 
     def draw_maze(self) -> None:
         for row, line in enumerate(MAZE):
