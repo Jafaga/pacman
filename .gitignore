@@ -1,0 +1,8 @@
+# Local Python environment and generated files
+.venv/
+__pycache__/
+*.py[cod]
+# Editors and operating systems
+.DS_Store
+.idea/
+*.swp
